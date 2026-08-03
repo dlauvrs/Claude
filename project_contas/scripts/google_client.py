@@ -21,6 +21,7 @@ import json
 import os
 import sys
 from datetime import date, datetime, timedelta
+from email import encoders
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -180,6 +181,36 @@ def archive_with_label(message_id: str, label_name: str) -> None:
         id=message_id,
         body={"addLabelIds": [label_id], "removeLabelIds": ["INBOX", "UNREAD"]},
     ).execute()
+
+
+def send_email_with_attachments(
+    to: str, subject: str, body: str, paths: list[str], in_reply_to: str | None = None
+) -> str:
+    """Envia email com anexos (boleto PDF, por exemplo)."""
+    import mimetypes
+    from email.mime.base import MIMEBase
+    from email.mime.multipart import MIMEMultipart
+
+    svc = gmail_service()
+    msg = MIMEMultipart()
+    msg["to"] = to
+    msg["subject"] = "=?utf-8?B?" + base64.b64encode(subject.encode("utf-8")).decode() + "?="
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+    for path in paths:
+        ctype, _ = mimetypes.guess_type(path)
+        maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
+        part = MIMEBase(maintype, subtype)
+        with open(path, "rb") as f:
+            part.set_payload(f.read())
+        encoders.encode_base64(part)
+        filename = os.path.basename(path)
+        part.add_header("Content-Disposition", "attachment", filename=filename)
+        msg.attach(part)
+    raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+    return svc.users().messages().send(userId="me", body={"raw": raw}).execute()["id"]
 
 
 def send_email(to: str, subject: str, body: str, in_reply_to: str | None = None) -> str:

@@ -22,6 +22,7 @@ import os
 import sys
 from datetime import date, datetime, timedelta
 from email import encoders
+from email.utils import formataddr, getaddresses
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -183,10 +184,32 @@ def archive_with_label(message_id: str, label_name: str) -> None:
     ).execute()
 
 
+# Enderecos que NUNCA recebem email do agente, nem resumo nem resposta.
+# Premissa do Daniel (2026-09-14): parar de enviar para minassucata@hotmail.com.
+DESTINATARIOS_BLOQUEADOS = {"minassucata@hotmail.com"}
+
+
+class DestinatarioBloqueado(Exception):
+    pass
+
+
+def _filtrar_destinatarios(to: str) -> str:
+    """Remove enderecos bloqueados; recusa o envio se nao sobrar ninguem."""
+    permitidos = [
+        formataddr((nome, email))
+        for nome, email in getaddresses([to])
+        if email and email.strip().lower() not in DESTINATARIOS_BLOQUEADOS
+    ]
+    if not permitidos:
+        raise DestinatarioBloqueado(f"envio recusado: destinatario bloqueado ({to})")
+    return ", ".join(permitidos)
+
+
 def send_email_with_attachments(
     to: str, subject: str, body: str, paths: list[str], in_reply_to: str | None = None
 ) -> str:
     """Envia email com anexos (boleto PDF, por exemplo)."""
+    to = _filtrar_destinatarios(to)
     import mimetypes
     from email.mime.base import MIMEBase
     from email.mime.multipart import MIMEMultipart
@@ -214,6 +237,7 @@ def send_email_with_attachments(
 
 
 def send_email(to: str, subject: str, body: str, in_reply_to: str | None = None) -> str:
+    to = _filtrar_destinatarios(to)
     svc = gmail_service()
     msg = MIMEText(body, "plain", "utf-8")
     msg["to"] = to
@@ -392,7 +416,11 @@ def main() -> None:
     elif args.cmd == "send_email":
         with open(args.body_file, "r", encoding="utf-8") as f:
             body = f.read()
-        msg_id = send_email(args.to, args.subject, body, args.in_reply_to)
+        try:
+            msg_id = send_email(args.to, args.subject, body, args.in_reply_to)
+        except DestinatarioBloqueado as e:
+            print(json.dumps({"enviado": False, "motivo": str(e)}, ensure_ascii=False))
+            sys.exit(2)
         print(json.dumps({"message_id": msg_id}))
     elif args.cmd == "read_sheet":
         print(json.dumps(read_sheet(args.aba), ensure_ascii=False, default=str))
